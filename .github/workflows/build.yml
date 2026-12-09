@@ -1,0 +1,81 @@
+name: Build Android APK
+
+on:
+  push:
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Java
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Set up Flutter
+        uses: subosito/flutter-action@v2
+        with:
+          flutter-version: "3.27.1"
+          channel: stable
+          cache: true
+
+      - name: Create Android project files
+        run: flutter create --platforms=android .
+
+      - name: Remove test directory
+        run: rm -rf test
+
+      - name: Configure Android permissions and app name
+        run: |
+          python3 - << 'EOF'
+          from pathlib import Path
+          import xml.etree.ElementTree as ET
+
+          manifest_path = Path("android/app/src/main/AndroidManifest.xml")
+          ET.register_namespace("android", "http://schemas.android.com/apk/res/android")
+          tree = ET.parse(manifest_path)
+          root = tree.getroot()
+          ns = "{http://schemas.android.com/apk/res/android}"
+
+          for perm in [
+              "android.permission.INTERNET",
+              "android.permission.CAMERA",
+              "android.permission.READ_MEDIA_IMAGES",
+              "android.permission.READ_EXTERNAL_STORAGE",
+          ]:
+              if not any(el.attrib.get(f"{ns}name") == perm for el in root.findall("uses-permission")):
+                  el = ET.Element("uses-permission", {f"{ns}name": perm})
+                  root.insert(0, el)
+
+          app = root.find("application")
+          if app is not None:
+              app.set(f"{ns}label", "إدارة الديون والذمم")
+              app.set(f"{ns}requestLegacyExternalStorage", "true")
+
+          tree.write(manifest_path, encoding="utf-8", xml_declaration=True)
+
+          build_gradle = Path("android/app/build.gradle.kts")
+          if build_gradle.exists():
+              text = build_gradle.read_text(encoding="utf-8")
+              text = text.replace("minSdk = flutter.minSdkVersion", "minSdk = 21")
+              text = text.replace("minSdkVersion flutter.minSdkVersion", "minSdkVersion 21")
+              build_gradle.write_text(text, encoding="utf-8")
+          EOF
+
+      - name: Install dependencies
+        run: flutter pub get
+
+      - name: Build release APK
+        run: flutter build apk --release
+
+      - name: Upload APK artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: debts-ledger-apk
+          path: build/app/outputs/flutter-apk/app-release.apk
+          if-no-files-found: error
